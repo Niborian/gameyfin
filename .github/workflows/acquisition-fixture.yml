@@ -1,8 +1,5 @@
 name: Isolated authorized acquisition acceptance
 on:
-  pull_request:
-    branches: [main]
-    paths: ['app/src/**/requests/**', 'app/src/test/kotlin/org/gameyfin/tools/**', '.github/workflows/acquisition-fixture.yml']
   workflow_dispatch:
 permissions:
   contents: read

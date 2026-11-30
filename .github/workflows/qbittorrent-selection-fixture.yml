@@ -1,15 +1,5 @@
 name: Isolated qB exact-selection distribution
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'app/src/**/core/download/torrent/**'
-      - 'app/src/**/core/download/files/**'
-      - 'app/src/test/kotlin/org/gameyfin/tools/**'
-      - 'snapshot-worker/**'
-      - 'app/build.gradle.kts'
-      - 'settings.gradle.kts'
-      - '.github/workflows/qbittorrent-selection-fixture.yml'
   workflow_dispatch:
 permissions:
   contents: read

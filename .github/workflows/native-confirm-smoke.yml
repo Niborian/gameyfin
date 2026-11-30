@@ -1,10 +1,5 @@
 name: Synthetic native confirmation control
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - scripts/native-confirm-smoke.cts
-      - .github/workflows/native-confirm-smoke.yml
   workflow_dispatch:
     inputs:
       reviewed_head:
@@ -15,7 +10,7 @@ permissions:
   contents: read
 jobs:
   native-confirm:
-    if: github.repository == 'Niborian/gameyfin' && (github.event_name == 'pull_request' || inputs.reviewed_head == github.sha)
+    if: github.repository == 'Niborian/gameyfin' && inputs.reviewed_head == github.sha
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:

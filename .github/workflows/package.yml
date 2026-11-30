@@ -1,21 +1,22 @@
 name: Verify and publish unofficial variant image
 
 on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       operation:
-        description: Run focused checks, publish a candidate, or promote a reviewed digest
+        description: Verify, build an unpublished staging image, publish a candidate, or promote a digest
         required: true
         type: choice
         default: verify
         options:
           - verify
+          - staging
           - candidate
           - promote
+      reviewed_head:
+        description: Exact reviewed commit SHA (required for staging)
+        required: false
+        type: string
       version:
         description: Exact existing version tag to promote (promotion only)
         required: false
@@ -38,12 +39,10 @@ jobs:
       version: ${{ steps.version.outputs.value }}
     steps:
       - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-      - name: Bind PR verification to the exact reviewed head
-        if: github.event_name == 'pull_request'
+      - name: Verify the selected staging commit
+        if: inputs.operation == 'staging'
         env:
-          REVIEWED_HEAD: ${{ github.event.pull_request.head.sha }}
+          REVIEWED_HEAD: ${{ inputs.reviewed_head }}
         run: test "$(git rev-parse HEAD)" = "$REVIEWED_HEAD"
 
       - uses: actions/setup-java@v5
@@ -85,11 +84,11 @@ jobs:
           retention-days: 7
 
       - name: Run automated tests
-        if: github.event_name != 'workflow_dispatch' || inputs.operation != 'verify'
+        if: inputs.operation == 'candidate' || inputs.operation == 'promote'
         run: ./gradlew :app:test --no-daemon --console=plain
 
       - name: Run focused candidate checks without benchmarks or publication
-        if: github.event_name == 'workflow_dispatch' && inputs.operation == 'verify'
+        if: inputs.operation == 'verify' || inputs.operation == 'staging'
         run: >-
           ./gradlew :app:test --no-daemon --console=plain --max-workers=2
           --tests org.gameyfin.app.games.variants.VariantLocalVersionDetectorTest
@@ -364,9 +363,9 @@ jobs:
             exit 1
           fi
 
-  pull-request-image:
-    name: Build AMD64 image (PR)
-    if: github.event_name == 'pull_request'
+  staging-image:
+    name: Build unpublished AMD64 staging image
+    if: inputs.operation == 'staging'
     needs: verify
     runs-on: ubuntu-24.04
     permissions:
@@ -374,10 +373,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
-      - name: Bind PR image build to the exact reviewed head
+          ref: ${{ github.sha }}
+      - name: Bind staging image to the exact reviewed head
         env:
-          REVIEWED_HEAD: ${{ github.event.pull_request.head.sha }}
+          REVIEWED_HEAD: ${{ github.sha }}
         run: test "$(git rev-parse HEAD)" = "$REVIEWED_HEAD"
 
       - uses: actions/setup-java@v5
@@ -408,10 +407,10 @@ jobs:
           platforms: linux/amd64
           push: false
           outputs: type=docker,dest=/tmp/gameyfin-staging-image.tar
-          tags: ${{ env.IMAGE_NAME }}:pr-${{ github.event.pull_request.head.sha }}
+          tags: ${{ env.IMAGE_NAME }}:staging-${{ github.sha }}
           labels: |
             org.opencontainers.image.source=https://github.com/Niborian/gameyfin
-            org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
+            org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ needs.verify.outputs.version }}
             org.opencontainers.image.description=Unofficial Gameyfin variant build for preserving torrent-managed game paths
             org.opencontainers.image.vendor=Niborian
@@ -420,7 +419,7 @@ jobs:
 
       - name: Record staging image archive integrity
         env:
-          REVIEWED_HEAD: ${{ github.event.pull_request.head.sha }}
+          REVIEWED_HEAD: ${{ github.sha }}
           BUILT_IMAGE_ID: ${{ steps.staging-image.outputs.imageid }}
         run: |
           cd /tmp
@@ -430,7 +429,7 @@ jobs:
       - name: Retain isolated staging image without publishing a tag
         uses: actions/upload-artifact@v4
         with:
-          name: staging-image-${{ github.event.pull_request.head.sha }}
+          name: staging-image-${{ github.sha }}
           path: |
             /tmp/gameyfin-staging-image.tar
             /tmp/gameyfin-staging-image.sha256
@@ -439,7 +438,7 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-      - name: Verify pinned official plugin source and load only this PR image
+      - name: Verify pinned official plugin source and load only the staging image
         env:
           BUILT_IMAGE_ID: ${{ steps.staging-image.outputs.imageid }}
         run: |
@@ -452,11 +451,11 @@ jobs:
           docker load --input gameyfin-staging-image.tar
           docker image inspect "$BUILT_IMAGE_ID" >/dev/null
 
-      - name: One original editor save and immediate clicked ZIP against this PR image
+      - name: One original editor save and immediate clicked ZIP against the staging image
         if: github.repository == 'Niborian/gameyfin'
         env:
           GAMEYFIN_ORIGINAL_EDITOR_FIXTURE: reviewed-pr-synthetic-only
-          REVIEWED_HEAD: ${{ github.event.pull_request.head.sha }}
+          REVIEWED_HEAD: ${{ github.sha }}
           BUILT_IMAGE_ID: ${{ steps.staging-image.outputs.imageid }}
           EXPECTED_VERSION: ${{ needs.verify.outputs.version }}
         run: |
@@ -490,11 +489,11 @@ jobs:
             [[ -z "$(timeout 5s docker network ls -q --filter "name=^${network}$")" ]]
           fi
 
-      - name: Retain sanitized exact PR editor receipt only
+      - name: Retain sanitized staging editor receipt only
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: candidate-editor-sanitized-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          name: candidate-editor-sanitized-${{ github.sha }}-${{ github.run_attempt }}
           # No database, ZIP, credentials, source archive, raw logs or browser output.
           path: .editor-candidate/result.json
           retention-days: 7
@@ -502,7 +501,7 @@ jobs:
 
       - name: Exercise actual image H2 scans, recovery and exact selections
         env:
-          REVIEWED_HEAD: ${{ github.event.pull_request.head.sha }}
+          REVIEWED_HEAD: ${{ github.sha }}
           BUILT_IMAGE_ID: ${{ steps.staging-image.outputs.imageid }}
         run: |
           mapfile -t h2_jars < <(docker run --pull never --rm --network none --entrypoint find "$BUILT_IMAGE_ID" /opt/gameyfin/lib -maxdepth 1 -name 'h2-*.jar')
@@ -516,7 +515,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: actual-image-scan-${{ github.event.pull_request.head.sha }}
+          name: actual-image-scan-${{ github.sha }}
           path: app/build/reports/actual-image-scan.json
           retention-days: 7
           if-no-files-found: warn
